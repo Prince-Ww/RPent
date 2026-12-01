@@ -75,6 +75,7 @@ from rpent.planner.base import (
     cancel_and_wait,
     execute_tool,
 )
+from rpent.planner.utils.arguments import decode_json_arguments
 from rpent.prompt.api import API_PLANNER_INSTRUCTIONS, render_environment_context
 from rpent.session.env_capture import current_tool_call
 from rpent.session.planner_capture import CapturingModel, sdk_payload
@@ -443,9 +444,13 @@ class _HarnessToolkit(FunctionToolset):
         self, name: str, arguments: dict[str, Any], ctx: RunContext
     ) -> ToolResult:
         """Validate and run one physical operation, retaining cancellation ownership."""
-        error = next(self.validators[name].iter_errors(arguments), None)
+        validator = self.validators[name]
+        arguments = decode_json_arguments(arguments, validator)
+        error = next(validator.iter_errors(arguments), None)
         if error is not None:
-            raise ModelRetry(f"Invalid arguments for {name}: {error.message}")
+            raise ModelRetry(
+                f"Invalid arguments for {name} at {error.json_path}: {error.message}"
+            )
         self._record_call(name, arguments, ctx)
         try:
             result = await execute_tool(self.toolkit, name, arguments)

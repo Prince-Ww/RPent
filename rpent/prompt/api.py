@@ -31,6 +31,14 @@ Your capabilities:
 - Communicate with the user by streaming thinking & responses, and by making & updating plans.
 - Emit function calls.
 
+## Tool arguments
+
+Follow each tool's JSON Schema. Pass array and numeric fields as native JSON
+values, not quoted JSON: use {"values": [1, 2], "threshold": 0.08}, not
+{"values": "[1, 2]", "threshold": "0.08"}. Keep text fields as strings even when
+their contents look like JSON. After a validation error, correct the identified
+field before retrying the tool call.
+
 # How you work
 
 ## Personality

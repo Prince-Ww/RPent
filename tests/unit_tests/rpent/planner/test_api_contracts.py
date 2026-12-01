@@ -1184,6 +1184,137 @@ def test_offline_http_planner_executes_action_and_finish(tmp_path, no_images):
         assert bool(server.image_digests[1]) is not no_images
 
 
+@pytest.mark.parametrize(
+    "name,arguments,expected",
+    [
+        (
+            "back_project",
+            {
+                "camera": "agentview",
+                "col_range": "[730, 900]",
+                "row_range": "[380, 510]",
+                "step": 0,
+                "z_max": "0.08",
+                "z_min": "0",
+            },
+            {
+                "camera": "agentview",
+                "col_range": [730, 900],
+                "row_range": [380, 510],
+                "step": 0,
+                "z_max": 0.08,
+                "z_min": 0,
+            },
+        ),
+        (
+            "segment",
+            {"point": "[350, 510]", "min_score": "0.2", "step": "0"},
+            {"point": [350, 510], "min_score": 0.2, "step": 0},
+        ),
+        (
+            "segment",
+            {"prompt": "[350, 510]", "min_score": "0.2"},
+            {"prompt": "[350, 510]", "min_score": 0.2},
+        ),
+        (
+            "segment",
+            {"prompt": "0.08", "min_score": "0.2"},
+            {"prompt": "0.08", "min_score": 0.2},
+        ),
+    ],
+)
+def test_openai_chat_decodes_encoded_perception_arguments(
+    tmp_path, name, arguments, expected
+):
+    from pydantic_ai.models.openai import OpenAIChatModel
+    from pydantic_ai.providers.openai import OpenAIProvider
+
+    from robots.libero.tools import LiberoPrimitives, back_project
+    from tests.unit_tests.rpent.planner.offline_planner_server import (
+        OFFLINE_MODEL_NAME,
+        OfflinePlannerServer,
+        ScriptedToolCall,
+    )
+
+    declaration = back_project if name == "back_project" else LiberoPrimitives.segment
+    schema = declaration.input_schema
+    array_field = "row_range" if name == "back_project" else "point"
+    number_field = "z_max" if name == "back_project" else "min_score"
+    assert "array" in schema["properties"][array_field]["type"]
+    assert "number" in schema["properties"][number_field]["type"]
+    events = Events()
+    toolkit = capturing_toolkit(tmp_path, events)
+    received = []
+
+    def receive(**kwargs):
+        received.append(kwargs)
+        return ToolResult(data={"accepted": True})
+
+    toolkit.register(name, receive, declaration=declaration)
+    original = copy.deepcopy(arguments)
+    script = (
+        ScriptedToolCall(name, arguments),
+        ScriptedToolCall("finish", FINISH_ARGS),
+    )
+    with OfflinePlannerServer(script) as server:
+        model = OpenAIChatModel(
+            OFFLINE_MODEL_NAME,
+            provider=OpenAIProvider(base_url=server.base_url, api_key="offline-test"),
+        )
+        result, _, _ = solve(tmp_path, model, toolkit, events, max_turns=2)
+        assert result.error is None
+        assert toolkit.calls == [(name, expected), ("finish", FINISH_ARGS)]
+        assert len(received) == 1
+        assert {key: received[0][key] for key in expected} == expected
+        raw_call = toolkit.state.planner_records()[0].tool_calls[0]
+        assert json.loads(raw_call.arguments.data) == original
+        assert raw_call.status == "completed"
+        assert arguments == original
+        server.assert_complete()
+
+
+@pytest.mark.parametrize(
+    "arguments,path",
+    [
+        ({"point": "[350]"}, "point"),
+        ({"point": "[350, 510, 600]"}, "point"),
+        ({"point": '[350, "left"]'}, "point[1]"),
+        ({"point": "[350, true]"}, "point[1]"),
+        ({"point": "[350, NaN]"}, "point"),
+        ({"min_score": "not-a-number"}, "min_score"),
+        ({"point": "[350, 510]", "camera": "invalid"}, "camera"),
+    ],
+)
+def test_decoded_arguments_still_reject_invalid_perception_calls(
+    tmp_path, arguments, path
+):
+    from robots.libero.tools import LiberoPrimitives
+
+    toolkit = capturing_toolkit(tmp_path)
+    received = []
+
+    def receive(**kwargs):
+        received.append(kwargs)
+        return ToolResult(data={"accepted": True})
+
+    toolkit.register("segment", receive, declaration=LiberoPrimitives.segment)
+    requests = 0
+
+    async def stream(messages, info):
+        nonlocal requests
+        requests += 1
+        yield tool("segment", arguments) if requests == 1 else finish()
+
+    result, _, _ = solve(tmp_path, FunctionModel(stream_function=stream), toolkit)
+    assert result.error is None
+    assert received == []
+    rejected = toolkit.state.planner_records()[0].tool_calls[0]
+    assert rejected.status == "not_executed" and rejected.started_at is None
+    assert json.loads(rejected.arguments.data) == arguments
+    assert rejected.feedback.format == "pydantic_ai.model_retry"
+    assert f"at $.{path}:" in rejected.feedback.data["message"]
+
+
 @pytest.mark.parametrize("include_image", [False, True])
 def test_offline_http_planner_preserves_non_streaming_responses(include_image):
     import hashlib
