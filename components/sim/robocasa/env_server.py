@@ -446,7 +446,7 @@ def main():
     p.add_argument("--seed", type=int, default=0)
     args = p.parse_args()
 
-    if args.cuda_device is not None:
+    if args.cuda_device is not None and os.environ.get("MUJOCO_GL") != "osmesa":
         # Deliberately do NOT set CUDA_VISIBLE_DEVICES. robosuite (imported
         # transitively via libero) asserts at import time that
         # ``MUJOCO_EGL_DEVICE_ID in CUDA_VISIBLE_DEVICES`` (substring check),
