@@ -544,6 +544,7 @@ class _Session(AbstractCapability):
         self.enqueued: dict[str, DashboardMessage] = {}
         self.run_done = asyncio.Event()
         self.run_done.set()
+        self._closing = False
         self.cancellation: CancellationToken | None = None
         self.completions = 0
 
@@ -756,6 +757,7 @@ class _Session(AbstractCapability):
             for task in done:
                 await task
         finally:
+            self._closing = True
             if self.control is not None:
                 self.control.end()
             # Stop new physical work before cancelling the SDK task. Toolkit
@@ -791,6 +793,8 @@ class _Session(AbstractCapability):
                     for pending in self.enqueued.values():
                         self.control.message_discarded(pending.message_id)
                 self.enqueued.clear()
+            if self._closing:
+                return
             if self.toolkit.finish_result is not None or self.control is None:
                 return
             if self.toolkit.toolkit.tool_limit_reached:
