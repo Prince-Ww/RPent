@@ -48,13 +48,19 @@ from pydantic_ai import (
     ThinkingPart,
     Tool,
     ToolCallPart,
+    ToolDefinition,
     ToolOutput,
     ToolReturn,
     UsageLimits,
 )
 from pydantic_ai.agent import WrapperAgent
 from pydantic_ai.capabilities import AbstractCapability, Thinking, on_event
-from pydantic_ai.capabilities.abstract import AgentNode, NodeResult, WrapRunHandler
+from pydantic_ai.capabilities.abstract import (
+    AgentNode,
+    NodeResult,
+    RawToolArgs,
+    WrapRunHandler,
+)
 from pydantic_ai.exceptions import (
     UnexpectedModelBehavior,
     UserError,
@@ -75,7 +81,7 @@ from rpent.planner.base import (
     cancel_and_wait,
     execute_tool,
 )
-from rpent.planner.utils.arguments import decode_json_arguments
+from rpent.planner.utils.arguments import decode_json_arguments, repair_json_decimals
 from rpent.prompt.api import API_PLANNER_INSTRUCTIONS, render_environment_context
 from rpent.session.env_capture import current_tool_call
 from rpent.session.planner_capture import CapturingModel, sdk_payload
@@ -183,7 +189,7 @@ class ApiAgentLoop(Planner):
             # Accepted finish skips sibling tool calls in the same response.
             end_strategy="early",
             # Finish refusals consume tool budget too.
-            retries={"output": max_turns},
+            retries={"tools": 3, "output": max_turns},
             model_settings=_build_model_settings(
                 self.model, self.max_tokens, self.reasoning_effort
             ),
@@ -547,6 +553,26 @@ class _Session(AbstractCapability):
         self._closing = False
         self.cancellation: CancellationToken | None = None
         self.completions = 0
+
+    async def before_tool_validate(
+        self,
+        ctx: RunContext,
+        *,
+        call: ToolCallPart,
+        tool_def: ToolDefinition,
+        args: RawToolArgs,
+    ) -> RawToolArgs:
+        """Repair decimal syntax for validation while preserving the recorded call."""
+        if tool_def.kind != "function" or not isinstance(args, str):
+            return args
+        repaired = repair_json_decimals(args)
+        if repaired != args:
+            logger.warning(
+                "Repaired leading zeros in decimal arguments for %s (call %s)",
+                call.tool_name,
+                call.tool_call_id,
+            )
+        return repaired
 
     async def wrap_run(
         self, ctx: RunContext, *, handler: WrapRunHandler

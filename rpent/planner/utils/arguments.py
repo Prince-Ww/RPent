@@ -12,19 +12,45 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Decode JSON-encoded arrays and numbers at the API tool boundary."""
+"""Normalize raw JSON decimals and schema-directed tool arguments."""
 
 from __future__ import annotations
 
 import json
+import re
 from copy import deepcopy
 from typing import Any
 
 from jsonschema import Draft202012Validator
 
+# Consume quoted strings whole, including escapes. Match only extra zeros
+# before a complete decimal value in an object or array.
+_STRING_OR_EXTRA_ZEROS = re.compile(
+    r'"(?:[^"\\]|\\.)*"|(?P<prefix>[:,\[]\s*-?)0+(?=0\.[0-9]+\s*[,}\]])'
+)
+
 
 def _reject_json_constant(value: str) -> None:
     raise ValueError(f"Non-JSON numeric constant: {value}")
+
+
+def repair_json_decimals(arguments: str) -> str:
+    """Remove extra zeros from unquoted decimals such as -00.6.
+
+    Leave other syntax errors intact for the SDK's validation and retry path.
+    """
+    if "00." not in arguments:
+        return arguments
+    repaired = _STRING_OR_EXTRA_ZEROS.sub(
+        lambda match: match["prefix"] or match[0], arguments
+    )
+    if repaired == arguments:
+        return arguments
+    try:
+        json.loads(repaired, parse_constant=_reject_json_constant)
+    except (ValueError, RecursionError):
+        return arguments
+    return repaired
 
 
 def decode_json_arguments(
